@@ -155,7 +155,11 @@ namespace LightSide.Lean
 
         private static Dictionary<string, bool> EngineAssemblies()
         {
+#if UNITY_6000_4_OR_NEWER
+            var loaded = UnityEngine.Assemblies.CurrentAssemblies.GetLoadedAssemblies()
+#else
             var loaded = AppDomain.CurrentDomain.GetAssemblies()
+#endif
                 .Where(assembly => !assembly.IsDynamic)
                 .ToLookup(assembly => assembly.GetName().Name, StringComparer.Ordinal);
             return CompilationPipeline.GetPrecompiledAssemblyPaths(CompilationPipeline.PrecompiledAssemblySources.UnityEngine)

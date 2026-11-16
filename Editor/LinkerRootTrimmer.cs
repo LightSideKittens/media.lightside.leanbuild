@@ -125,19 +125,33 @@ namespace LightSide.Lean
         /// <remarks>
         /// The player's managed assemblies decide wherever the report lists them: holding the module out of
         /// the compilation removes the engine module by fiat, so the engine module list reads clean while
-        /// the linker still carries UI Toolkit's managed code.
+        /// the linker still carries UI Toolkit's managed code. The managed module counts by what it still
+        /// defines rather than by being shipped, because an engine that keeps the native module keeps the
+        /// managed types it calls. A Mono player's engine is prebuilt with every native module, so there
+        /// the native list says nothing about the player and only the managed side is judged; at Disabled
+        /// stripping the linker does not run and every assembly ships whole.
         /// </remarks>
         public void OnPostprocessBuild(BuildReport report)
         {
             RestoreInclusion();
             if (!LeanSettings.StripUIToolkit) return;
 
+            var target = NamedBuildTarget.FromBuildTargetGroup(report.summary.platformGroup);
+            var mono = PlayerSettings.GetScriptingBackend(target) == ScriptingImplementation.Mono2x;
+            if (mono && PlayerSettings.GetManagedStrippingLevel(target) == ManagedStrippingLevel.Disabled)
+            {
+                Debug.LogWarning("[Lean] UI Toolkit is still in this player: at Disabled stripping the linker " +
+                                 "does not run, so a Mono player ships every managed assembly whole. Strip UI " +
+                                 "Toolkit takes UI Toolkit out from Low up.");
+                return;
+            }
+
             var assemblies = report.GetFiles()
-                .Select(file => Path.GetFileName(file.path))
-                .Where(name => name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+                .Select(file => file.path)
+                .Where(path => path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
                 .ToArray();
             var stripping = report.strippingInfo;
-            var modules = stripping?.includedModules.ToArray() ?? Array.Empty<string>();
+            var modules = mono ? Array.Empty<string>() : stripping?.includedModules.ToArray() ?? Array.Empty<string>();
             if (assemblies.Length == 0 && modules.Length == 0)
             {
                 Debug.LogWarning("[Lean] This build reports neither its managed assemblies nor its engine " +
@@ -145,12 +159,17 @@ namespace LightSide.Lean
                 return;
             }
 
-            var managed = assemblies.Contains(Module + ".dll", StringComparer.OrdinalIgnoreCase);
+            var shipped = assemblies.FirstOrDefault(path =>
+                string.Equals(Path.GetFileName(path), Module + ".dll", StringComparison.OrdinalIgnoreCase));
+            var managed = shipped != null && (!UIToolkitHolders.Supported || UIToolkitHolders.KeepsElements(shipped));
             var included = modules
                 .FirstOrDefault(module => module.StartsWith(EngineModule, StringComparison.OrdinalIgnoreCase));
             if (!managed && included == null)
             {
-                Debug.Log("[Lean] UI Toolkit is not in this player.");
+                Debug.Log(mono
+                    ? "[Lean] UI Toolkit's managed code is not in this player. Mono ships the engine prebuilt, " +
+                      "so its native module stays."
+                    : "[Lean] UI Toolkit is not in this player.");
                 return;
             }
 

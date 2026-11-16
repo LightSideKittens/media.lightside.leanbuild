@@ -2,8 +2,9 @@
 
 Takes out of a Unity project what Unity will not let you take out, and patches whatever breaks.
 
-Three jobs, one page. **Strip UI Toolkit** removes the UIElements runtime from players that never draw
-with it. **Trim LightSide Code** strips LightSide's assemblies in a project that stays on Minimal or
+Four jobs, one page. **Strip UI Toolkit** removes the UIElements runtime from players that never draw
+with it. **Strip Managed Symbols** removes the `.pdb` files Unity ships beside the assemblies of a Mono
+player. **Trim LightSide Code** strips LightSide's assemblies in a project that stays on Minimal or
 Low. **Patches** keep your fixes to files inside other people's packages — the ones Unity
 overwrites whenever it re-resolves — and lay them down again, either for the length of a build or
 permanently.
@@ -31,6 +32,11 @@ A project whose content carries a UI Toolkit asset saves more. One such project 
 38 602 560 to 25 008 216 bytes of `libil2cpp.so`, from 5 561 794 to 3 584 102 bytes of
 `global-metadata.dat`, and from 237.02 to 227.15 MiB of resident memory, the mean of five interleaved
 runs on one device, sampled nine seconds after launch.
+
+A Mono player's engine is prebuilt with every native module, so there only UI Toolkit's managed code
+leaves, minus the few types the engine calls into: 0.88 MiB of an Android APK, ARMv7, one-scene
+UniText project, Unity 2022.3 at Medium. At Disabled the linker does not run, every assembly ships
+whole, nothing is saved, and the build ends with a warning saying so.
 
 Off by default. The setting lives in `ProjectSettings/LightSideLean.asset`. **Commit that file.** It
 is what a headless build reads, so a machine that checks out the project without it builds at full
@@ -81,6 +87,52 @@ toggle). Changing the setting recompiles the project once.
 Players stop supporting UI Toolkit. Code that uses it no longer compiles, which is the point — but
 **a `UIDocument` placed in a scene draws nothing**, and no compiler can warn about that. Turn the
 setting on only when you know your players do not use UI Toolkit.
+
+---
+
+## Strip Managed Symbols
+
+Above Disabled managed stripping, a Mono player carries a portable `.pdb` beside every assembly in its
+`Managed` folder: UnityLinker writes one for each assembly it links, and at Disabled, where nothing is
+linked, none ships. A release player reads them only to put file names and line numbers into managed
+stack traces, and they hold the source paths of the machine that built it. This setting removes them
+from Mono release players for Android, Windows and Linux.
+
+Saved in an Android Mono APK, ARMv7, one-scene project, Unity 2022.3 at Medium stripping:
+
+| Project | Saved |
+|---|---:|
+| uGUI | 0.60 MiB |
+| UniText | 1.62 MiB |
+
+Unity 6.6 puts no `.pdb` into an Android or Windows Mono player at Medium, so there it saves nothing.
+
+Off by default, and stored in the same `ProjectSettings/LightSideLean.asset`. Development builds keep
+the files, because the script debugger needs them. IL2CPP players carry no managed assemblies, so the
+setting does not apply to them. Each build it applies to ends with a line saying how many files left
+and how much they weighed.
+
+### What it costs you
+
+Exceptions and stack traces still name every method and keep their IL offsets, but each frame loses
+its file and line. The same frame with and without the files:
+
+```
+at ProbeThrow.Inner () [0x00000] in D:\Project\Assets\ProbeThrow.cs:15
+at ProbeThrow.Inner () [0x00000] in <bfed7c83881245299c7666778850d6f8>:0
+```
+
+The ID is the assembly's MVID. Nothing else in the player's log changes; checked on an Android device
+and on Windows with release Mono players of Unity 2022.3. The linker's own copies of the files stay in
+`Library/Bee/artifacts/<target>/ManagedStripped` until the next build, and they match the shipped
+assemblies, so keep them with a release if you want to map an offset back to its line.
+
+### Where the files are taken out
+
+Gradle packages an Android player, so Lean removes the files from the generated Gradle project before
+Gradle runs, which keeps them out of an exported project as well. A Windows or Linux player loses them
+when its build ends. macOS players keep them: Unity signs the app bundle while it builds it, and
+removing a file afterwards would break the signature.
 
 ---
 

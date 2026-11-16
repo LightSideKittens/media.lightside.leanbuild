@@ -18,11 +18,13 @@ namespace LightSide.Lean
     {
         private const string Directory = "Library/Bee/PlayerScriptAssemblies";
         private const string Module = "UnityEngine.UIElementsModule";
+        private const string ElementType = "UnityEngine.UIElements.VisualElement";
 
         private static readonly MethodInfo ReadAssembly;
         private static readonly PropertyInfo MainModule;
         private static readonly PropertyInfo AssemblyReferences;
         private static readonly MethodInfo GetTypeReferences;
+        private static readonly MethodInfo FindType;
         private static readonly PropertyInfo ScopeName;
         private static readonly PropertyInfo TypeScope;
         private static readonly PropertyInfo TypeFullName;
@@ -51,6 +53,7 @@ namespace LightSide.Lean
             MainModule = assemblyDefinition.GetProperty("MainModule");
             AssemblyReferences = moduleDefinition.GetProperty("AssemblyReferences");
             GetTypeReferences = moduleDefinition.GetMethod("GetTypeReferences", Type.EmptyTypes);
+            FindType = moduleDefinition.GetMethod("GetType", new[] { typeof(string) });
             ScopeName = scope.GetProperty("Name");
             TypeScope = typeReference.GetProperty("Scope");
             TypeFullName = typeReference.GetProperty("FullName");
@@ -58,8 +61,18 @@ namespace LightSide.Lean
 
         /// <summary>Whether this Editor exposes the metadata reader the scan needs.</summary>
         internal static bool Supported =>
-            ReadAssembly != null && MainModule != null && AssemblyReferences != null &&
-            GetTypeReferences != null && ScopeName != null && TypeScope != null && TypeFullName != null;
+            ReadAssembly != null && MainModule != null && AssemblyReferences != null && GetTypeReferences != null &&
+            FindType != null && ScopeName != null && TypeScope != null && TypeFullName != null;
+
+        /// <summary>Whether the UI Toolkit module a player ships at <paramref name="path"/> still defines the element type every panel is built from.</summary>
+        /// <remarks>A player whose engine keeps UI Toolkit's native module, as every Mono player's prebuilt engine does,
+        /// also keeps the handful of managed types that native code calls, so the module ships even when the linker removed
+        /// all of UI Toolkit. Requires <see cref="Supported"/>.</remarks>
+        internal static bool KeepsElements(string path)
+        {
+            using var assembly = (IDisposable)ReadAssembly.Invoke(null, new object[] { path });
+            return FindType.Invoke(MainModule.GetValue(assembly), new object[] { ElementType }) != null;
+        }
 
         /// <summary>
         /// Every player assembly that names a UI Toolkit type, with how many distinct types it names,

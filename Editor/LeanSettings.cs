@@ -16,6 +16,7 @@ namespace LightSide.Lean
 
         [SerializeField] private bool stripUIToolkit;
         [SerializeField] private bool trimLightSide;
+        [SerializeField] private bool stripManagedSymbols;
 
         private static StyleSheet styleSheet;
 
@@ -44,6 +45,18 @@ namespace LightSide.Lean
             }
         }
 
+        /// <summary>Whether Mono release players for Android, Windows and Linux ship without the .pdb files of their managed assemblies.</summary>
+        internal static bool StripManagedSymbols
+        {
+            get => Current.stripManagedSymbols;
+            set
+            {
+                if (Current.stripManagedSymbols == value) return;
+                Current.stripManagedSymbols = value;
+                Current.Save(true);
+            }
+        }
+
         /// <summary>The settings, with anything left under the package's former names taken over first.</summary>
         /// <remarks>Reading before the move would load a fresh instance with every value at its default
         /// and leave the developer's own switch behind, so the move happens on the way in rather than from
@@ -64,7 +77,8 @@ namespace LightSide.Lean
                 label = "Lean",
                 keywords = new[]
                 {
-                    "UI Toolkit", "UIElements", "stripping", "build size", "memory", "patch", "package",
+                    "UI Toolkit", "UIElements", "stripping", "build size", "memory", "patch", "package", "Mono", "pdb",
+                    "debug symbols",
                 },
                 activateHandler = (_, root) => Build(root),
             };
@@ -112,6 +126,34 @@ namespace LightSide.Lean
             });
             card.Add(strip);
             card.Add(note);
+
+            var symbolsCard = new VisualElement();
+            symbolsCard.AddToClassList("lean__card");
+            page.Add(symbolsCard);
+
+            symbolsCard.Add(Text("Strip Managed Symbols", "lean__title"));
+            symbolsCard.Add(Text(
+                "Above Disabled stripping, a Mono player ships a .pdb beside every managed assembly, and the runtime " +
+                "reads them only to put file names and line numbers into managed stack traces. This removes them from " +
+                "release players for Android, Windows and Linux. Development builds keep them for the debugger.",
+                "lean__lead"));
+
+            var symbolsNote = Text(
+                "Stack traces from these players still name every method, but each frame shows an IL offset and the " +
+                "assembly's ID in place of a file and line. macOS players keep the files: Unity signs the app bundle " +
+                "while it builds it, and removing a file afterwards breaks the signature.",
+                "lean__note");
+            symbolsNote.style.display = StripManagedSymbols ? DisplayStyle.Flex : DisplayStyle.None;
+
+            var symbols = Checkbox("Remove .pdb files from Mono release players");
+            symbols.value = StripManagedSymbols;
+            symbols.RegisterValueChangedCallback(changed =>
+            {
+                StripManagedSymbols = changed.newValue;
+                symbolsNote.style.display = changed.newValue ? DisplayStyle.Flex : DisplayStyle.None;
+            });
+            symbolsCard.Add(symbols);
+            symbolsCard.Add(symbolsNote);
 
             var trimCard = new VisualElement();
             trimCard.AddToClassList("lean__card");

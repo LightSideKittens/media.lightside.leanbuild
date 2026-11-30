@@ -44,7 +44,7 @@ namespace LightSide.Lean
             {
                 if (package.source is PackageSource.Embedded or PackageSource.Local) continue;
 
-                foreach (var path in Directory.GetFiles(package.resolvedPath, "*.asmdef", SearchOption.AllDirectories))
+                foreach (var path in ImportedAssemblyDefinitions(package.resolvedPath))
                 {
                     var text = File.ReadAllText(path);
                     if (EditorOnly.IsMatch(text) || !Entries.IsMatch(text)) continue;
@@ -58,6 +58,30 @@ namespace LightSide.Lean
                 }
             }
             return rewritten;
+        }
+
+        /// <summary>
+        /// The assembly definitions under <paramref name="directory"/> that Unity imports, skipping the folders it
+        /// hides: names starting with '.' or ending with '~' (Samples~, Documentation~, source~), and "cvs".
+        /// </summary>
+        /// <remarks>
+        /// Nothing in a hidden folder is compiled, so rewriting it does nothing for the build. Hidden folders also
+        /// carry the deepest paths a package has: com.unity.collections' source~ tree passes Windows' 260-character
+        /// limit once the project sits a few folders down, and reading it threw DirectoryNotFoundException.
+        /// </remarks>
+        private static System.Collections.Generic.IEnumerable<string> ImportedAssemblyDefinitions(string directory)
+        {
+            foreach (var path in Directory.GetFiles(directory, "*.asmdef"))
+                yield return path;
+            foreach (var child in Directory.GetDirectories(directory))
+            {
+                var name = Path.GetFileName(child);
+                if (name.StartsWith(".", StringComparison.Ordinal) || name.EndsWith("~", StringComparison.Ordinal) ||
+                    string.Equals(name, "cvs", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                foreach (var path in ImportedAssemblyDefinitions(child))
+                    yield return path;
+            }
         }
     }
 }

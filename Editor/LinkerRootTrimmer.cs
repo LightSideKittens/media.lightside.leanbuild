@@ -99,6 +99,9 @@ namespace LightSide.Lean
 
             ModuleInclusion.Set(EngineModule, ModuleInclusionState.ForceExclude);
             EditorApplication.delayCall += RestoreInclusion;
+            // A batch-mode build never ticks after it fails; see PatchApplier.
+            EditorApplication.quitting -= RestoreInclusion;
+            EditorApplication.quitting += RestoreInclusion;
             Debug.Log("[Lean] UI Toolkit is held out of this build's player compilation. " +
                       "Every compiler error below names a player file that uses it.");
         }

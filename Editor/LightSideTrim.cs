@@ -132,15 +132,21 @@ namespace LightSide.Lean
             if (!LeanSettings.TrimLightSide) return null;
             if (PlayerSettings.GetScriptingBackend(target) != ScriptingImplementation.IL2CPP) return null;
             var level = PlayerSettings.GetManagedStrippingLevel(target);
+#if UNITY_7000_0_OR_NEWER
+            return level == ManagedStrippingLevel.Minimal ? level : null;
+#else
             return level is ManagedStrippingLevel.Minimal or ManagedStrippingLevel.Low ? level : null;
+#endif
         }
 
         private static string Arguments(ManagedStrippingLevel? level)
         {
             switch (level)
             {
+#if !UNITY_7000_0_OR_NEWER
                 case ManagedStrippingLevel.Low:
                     return RuleSet;
+#endif
                 case ManagedStrippingLevel.Minimal:
                     var linked = EngineAssemblies().Where(engine => engine.Value).Select(engine => engine.Key)
                         .Concat(ProjectAssemblies().Keys.Where(name => !IsKept(name)))
@@ -198,9 +204,14 @@ namespace LightSide.Lean
             foreach (var plugin in PluginImporter.GetAllImporters())
                 if (!plugin.isNativePlugin)
                     assemblies[Path.GetFileNameWithoutExtension(plugin.assetPath)] = false;
+#if UNITY_7000_0_OR_NEWER
+            foreach (var project in CompilationPipeline.GetProjects(ProjectTarget.Player))
+                assemblies[project.name] = OutsidePackages(FileUtil.GetLogicalPath(project.projectFilePath.Replace('\\', '/')));
+#else
             foreach (var assembly in CompilationPipeline.GetAssemblies(AssembliesType.PlayerWithoutTestAssemblies))
                 assemblies[assembly.name] =
                     OutsidePackages(CompilationPipeline.GetAssemblyDefinitionFilePathFromAssemblyName(assembly.name));
+#endif
             foreach (var guid in AssetDatabase.FindAssets("t:" + nameof(AssemblyDefinitionAsset)))
             {
                 var path = AssetDatabase.GUIDToAssetPath(guid);

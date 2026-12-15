@@ -105,10 +105,19 @@ jobs:
             fs.writeFileSync('package.json', JSON.stringify(pkg, null, 4) + '\n');
           "
 
-      - name: Pack tarball
+      - name: Install UPM CLI
         run: |
-          npm pack
-          test -f "$PACKAGE-${{ steps.meta.outputs.version }}.tgz"
+          curl -fsSL https://cdn.packages.unity.com/upm-cli/install.sh | bash
+          echo "$HOME/.upm/bin" >> "$GITHUB_PATH"
+
+      - name: Pack and sign tarball
+        run: |
+          rm -rf dist && mkdir dist
+          upm pack --organization-id "${{ secrets.UNITY_ORG_ID }}" --destination dist
+          mv dist/*.tgz "$PACKAGE-${{ steps.meta.outputs.version }}.tgz"
+        env:
+          UPM_SERVICE_ACCOUNT_KEY_ID: ${{ secrets.UPM_SERVICE_ACCOUNT_KEY_ID }}
+          UPM_SERVICE_ACCOUNT_KEY_SECRET: ${{ secrets.UPM_SERVICE_ACCOUNT_KEY_SECRET }}
 
       - name: Upload tarball to R2
         run: |

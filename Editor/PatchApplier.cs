@@ -26,10 +26,18 @@ namespace LightSide.Lean
     /// <para>
     /// A build that fails never reaches <see cref="OnPostprocessBuild"/>, and patched files left inside a
     /// package are what the editor then compiles — a confusing state that reads as if the developer's own
-    /// edits broke the project. So the undo is reached three ways: the postprocess callback, a delayed
+    /// edits broke the project. So the undo is reached four ways: the postprocess callback, a delayed
     /// call scheduled the moment the patches go on, which runs on the first editor tick after the build
-    /// returns whichever way it went, and the next editor load, from a record written to disk before
-    /// anything is touched.
+    /// returns whichever way it went, the editor quitting, and the next editor load, from a record written
+    /// to disk before anything is touched.
+    /// </para>
+    /// <para>
+    /// The quit matters on a build agent. A <c>-batchmode -quit -executeMethod</c> run never ticks after
+    /// its method, and the next load cannot help when the files left behind stop the project compiling:
+    /// batch mode then exits on the compiler errors before this package's code is loaded. Measured on
+    /// 6000.0: <see cref="EditorApplication.quitting"/> runs when the method returns or calls
+    /// <see cref="EditorApplication.Exit"/>, but not when it throws — Unity ends the process at once, so a
+    /// build script that reports failure by throwing has to call <see cref="Restore"/> first itself.
     /// </para>
     /// <para>
     /// The two stores meet in one place on purpose. An undo puts back what a build patch found, which for
@@ -54,6 +62,8 @@ namespace LightSide.Lean
             if (Directory.Exists(BackupDirectory)) Directory.Delete(BackupDirectory, true);
             PermanentPatches.Apply();
             EditorApplication.delayCall += Restore;
+            EditorApplication.quitting -= Restore;
+            EditorApplication.quitting += Restore;
 
             var applied = 0;
             foreach (var stored in PatchStore.Build.Read())

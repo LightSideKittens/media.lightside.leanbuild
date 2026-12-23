@@ -85,28 +85,19 @@ namespace LightSide.Lean
 
         private static void Build(VisualElement root)
         {
-            var page = new ScrollView(ScrollViewMode.Vertical);
-            page.AddToClassList("lean");
+            var page = new ScrollView(ScrollViewMode.Vertical).Classed("lean");
             page.EnableInClassList("lean--dark", EditorGUIUtility.isProSkin);
             page.EnableInClassList("lean--light", !EditorGUIUtility.isProSkin);
             page.contentContainer.AddToClassList("lean__page");
             page.styleSheets.Add(Style());
             root.Add(page);
 
-            var card = new VisualElement();
-            card.AddToClassList("lean__card");
-            page.Add(card);
-
-            card.Add(Text("Strip UI Toolkit", "lean__title"));
-            card.Add(Text(
+            Card(page, "Strip UI Toolkit",
                 "Unity keeps the UIElements runtime in builds that never draw with it: uGUI's panel " +
                 "bridge and other packages reach it from their runtime code, and a UI Toolkit asset in " +
                 "a build's content roots it. This compiles out what packages gate behind their " +
                 "assembly definitions, cuts those roots and holds the module out of the player's " +
                 "compilation.",
-                "lean__lead"));
-
-            var note = Text(
                 "Code with no such gate fails the build. The module is held out of the player's " +
                 "compilation, so every remaining use of it becomes a compiler error naming its file and " +
                 "line — fix each where it lives, then drop the fixed files below to keep the fix. The " +
@@ -114,95 +105,65 @@ namespace LightSide.Lean
                 "Once a build passes, players no longer run UI Toolkit. Anything that needs it at run " +
                 "time stops working, including a UIDocument placed in a scene, which the compiler cannot " +
                 "warn about.",
-                "lean__note");
-            note.style.display = StripUIToolkit ? DisplayStyle.Flex : DisplayStyle.None;
+                "Strip UI Toolkit from players", () => StripUIToolkit, value => StripUIToolkit = value);
 
-            var strip = Checkbox("Strip UI Toolkit from players");
-            strip.value = StripUIToolkit;
-            strip.RegisterValueChangedCallback(changed =>
-            {
-                StripUIToolkit = changed.newValue;
-                note.style.display = changed.newValue ? DisplayStyle.Flex : DisplayStyle.None;
-            });
-            card.Add(strip);
-            card.Add(note);
-
-            var symbolsCard = new VisualElement();
-            symbolsCard.AddToClassList("lean__card");
-            page.Add(symbolsCard);
-
-            symbolsCard.Add(Text("Strip Managed Symbols", "lean__title"));
-            symbolsCard.Add(Text(
+            Card(page, "Strip Managed Symbols",
                 "Above Disabled stripping, a Mono player ships a .pdb beside every managed assembly, and the runtime " +
                 "reads them only to put file names and line numbers into managed stack traces. This removes them from " +
                 "release players for Android, Windows and Linux. Development builds keep them for the debugger.",
-                "lean__lead"));
-
-            var symbolsNote = Text(
                 "Stack traces from these players still name every method, but each frame shows an IL offset and the " +
                 "assembly's ID in place of a file and line. macOS players keep the files: Unity signs the app bundle " +
                 "while it builds it, and removing a file afterwards breaks the signature.",
-                "lean__note");
-            symbolsNote.style.display = StripManagedSymbols ? DisplayStyle.Flex : DisplayStyle.None;
+                "Remove .pdb files from Mono release players", () => StripManagedSymbols, value => StripManagedSymbols = value);
 
-            var symbols = Checkbox("Remove .pdb files from Mono release players");
-            symbols.value = StripManagedSymbols;
-            symbols.RegisterValueChangedCallback(changed =>
-            {
-                StripManagedSymbols = changed.newValue;
-                symbolsNote.style.display = changed.newValue ? DisplayStyle.Flex : DisplayStyle.None;
-            });
-            symbolsCard.Add(symbols);
-            symbolsCard.Add(symbolsNote);
-
-            var trimCard = new VisualElement();
-            trimCard.AddToClassList("lean__card");
-            page.Add(trimCard);
-
-            trimCard.Add(Text("Trim LightSide Code", "lean__title"));
-            trimCard.Add(Text(
+            Card(page, "Trim LightSide Code",
                 "At Minimal and Low stripping a player ships every LightSide assembly a scene references whole. " +
                 "This strips them as Medium does and leaves every other compiled assembly as your level does, so " +
                 "your own code ships as before. Applies to IL2CPP builds at Minimal and Low; Medium and High " +
                 "already strip this code.",
-                "lean__lead"));
-
-            var trimNote = Text(
                 "A LightSide type a player meets only inside a plain AssetBundle, such as a modifier nothing " +
                 "else uses, needs a link.xml entry; Addressables records its own. Engine assemblies also follow " +
                 "Medium's rules, so reflection into them can need one too. These failures show only at run time.",
-                "lean__note");
-            trimNote.style.display = TrimLightSide ? DisplayStyle.Flex : DisplayStyle.None;
-
-            var trim = Checkbox("Trim LightSide assemblies at Minimal and Low stripping");
-            trim.value = TrimLightSide;
-            trim.RegisterValueChangedCallback(changed =>
-            {
-                TrimLightSide = changed.newValue;
-                trimNote.style.display = changed.newValue ? DisplayStyle.Flex : DisplayStyle.None;
-            });
-            trimCard.Add(trim);
-            trimCard.Add(trimNote);
+                "Trim LightSide assemblies at Minimal and Low stripping", () => TrimLightSide, value => TrimLightSide = value);
 
             PatchSection.Build(page, PatchStore.Build);
             PatchSection.Build(page, PatchStore.Permanent);
         }
 
+        /// <summary>Adds a card with a checkbox for one switch, whose <paramref name="note"/> shows only while the switch is on.</summary>
+        private static void Card(VisualElement page, string title, string lead, string note, string label, Func<bool> get, Action<bool> set)
+        {
+            var card = new VisualElement().Classed("lean__card");
+            page.Add(card);
+            card.Add(LeanVisuals.Text(title, "lean__title"));
+            card.Add(LeanVisuals.Text(lead, "lean__lead"));
+
+            var details = LeanVisuals.Text(note, "lean__note");
+            details.style.display = get() ? DisplayStyle.Flex : DisplayStyle.None;
+            var checkbox = Checkbox(label);
+            checkbox.value = get();
+            checkbox.RegisterValueChangedCallback(changed =>
+            {
+                set(changed.newValue);
+                details.style.display = changed.newValue ? DisplayStyle.Flex : DisplayStyle.None;
+            });
+            card.Add(checkbox);
+            card.Add(details);
+        }
+
         /// <summary>A checkbox drawn the LightSide way: the engine's tick replaced by two accent strokes.</summary>
         private static Toggle Checkbox(string text)
         {
-            var toggle = new Toggle { text = text };
-            toggle.AddToClassList("lean__toggle");
+            var toggle = new Toggle { text = text }.Classed("lean__toggle");
             Tag(toggle, Toggle.inputUssClassName, "lean__input");
             Tag(toggle, Toggle.textUssClassName, "lean__text");
 
             var checkmark = toggle.Q<VisualElement>(className: Toggle.checkmarkUssClassName)
                             ?? throw new InvalidOperationException("The toggle has no checkmark element.");
             checkmark.AddToClassList("lean__checkmark");
-            var mark = new VisualElement { pickingMode = PickingMode.Ignore };
-            mark.AddToClassList("lean__mark");
-            mark.Add(Stroke("lean__mark-short"));
-            mark.Add(Stroke("lean__mark-long"));
+            var mark = LeanVisuals.Mark("lean__mark");
+            mark.Add(LeanVisuals.Mark("lean__mark-short"));
+            mark.Add(LeanVisuals.Mark("lean__mark-long"));
             checkmark.Add(mark);
             return toggle;
         }
@@ -210,20 +171,6 @@ namespace LightSide.Lean
         /// <summary>Names one of the engine's own parts so the stylesheet never spells a Unity class.</summary>
         private static void Tag(VisualElement root, string engineClass, string className)
             => root.Q<VisualElement>(className: engineClass)?.AddToClassList(className);
-
-        private static VisualElement Stroke(string className)
-        {
-            var stroke = new VisualElement { pickingMode = PickingMode.Ignore };
-            stroke.AddToClassList(className);
-            return stroke;
-        }
-
-        private static Label Text(string text, string className)
-        {
-            var label = new Label(text) { pickingMode = PickingMode.Ignore };
-            label.AddToClassList(className);
-            return label;
-        }
 
         /// <exception cref="InvalidOperationException">The stylesheet is missing from the package.</exception>
         private static StyleSheet Style() =>

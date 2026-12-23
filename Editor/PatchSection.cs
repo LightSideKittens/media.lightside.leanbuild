@@ -82,21 +82,18 @@ namespace LightSide.Lean
         {
             var copy = store == PatchStore.Permanent ? ForPermanent : ForBuild;
 
-            var card = new VisualElement();
-            card.AddToClassList("lean__card");
+            var card = new VisualElement().Classed("lean__card");
             parent.Add(card);
 
             var chevron = Chevron();
-            var badge = Label(string.Empty, "lean__count");
-            var header = new VisualElement();
-            header.AddToClassList("lean__header");
+            var badge = LeanVisuals.Text(string.Empty, "lean__count");
+            var header = new VisualElement().Classed("lean__header");
             header.Add(chevron);
-            header.Add(Label(copy.Title, "lean__title"));
+            header.Add(LeanVisuals.Text(copy.Title, "lean__title"));
             header.Add(badge);
             card.Add(header);
 
-            var content = new VisualElement();
-            content.AddToClassList("lean__content");
+            var content = new VisualElement().Classed("lean__content");
             card.Add(content);
 
             var key = FoldPreference + store.Directory;
@@ -113,8 +110,7 @@ namespace LightSide.Lean
             Fold(open, false);
             header.AddManipulator(new Clickable(() => Fold(!open, true)));
 
-            var list = new VisualElement();
-            list.AddToClassList("lean__list");
+            var list = new VisualElement().Classed("lean__list");
 
             void Refresh()
             {
@@ -125,13 +121,13 @@ namespace LightSide.Lean
 
                 if (stored.Count == 0)
                 {
-                    list.Add(Label($"No {copy.Title.ToLowerInvariant()} in this project.", "lean__empty"));
+                    list.Add(LeanVisuals.Text($"No {copy.Title.ToLowerInvariant()} in this project.", "lean__empty"));
                     return;
                 }
                 foreach (var patch in stored) list.Add(BuildPatch(patch, store, copy, Refresh));
             }
 
-            content.Add(Label(copy.Lead, "lean__lead"));
+            content.Add(LeanVisuals.Text(copy.Lead, "lean__lead"));
             content.Add(BuildDropTarget(store, Refresh));
             content.Add(BuildRestoreAll(store));
             content.Add(list);
@@ -140,7 +136,7 @@ namespace LightSide.Lean
 
         private static VisualElement BuildDropTarget(PatchStore store, Action changed)
         {
-            var drop = Label("Drop fixed package files here", "lean__drop");
+            var drop = LeanVisuals.Text("Drop fixed package files here", "lean__drop");
             drop.pickingMode = PickingMode.Position;
             drop.RegisterCallback<DragUpdatedEvent>(_ =>
             {
@@ -189,13 +185,12 @@ namespace LightSide.Lean
         private static VisualElement BuildPatch(StoredPatch stored, PatchStore store, Copy copy,
             Action changed)
         {
-            var block = new VisualElement();
-            block.AddToClassList("lean__patch");
+            var block = new VisualElement().Classed("lean__patch");
             var name = Path.GetFileName(stored.Path);
 
             if (stored.Patch == null)
             {
-                block.Add(Row(Label($"{name} — unreadable", "lean__subtitle"),
+                block.Add(Row(LeanVisuals.Text($"{name} — unreadable", "lean__subtitle"),
                     Remove($"Delete {name}", () =>
                     {
                         if (!Confirm($"Delete {name}?\n\nIt cannot be read, so what it holds cannot be " +
@@ -204,15 +199,14 @@ namespace LightSide.Lean
                         PatchStore.Remove(stored.Path);
                         changed();
                     })));
-                block.Add(Label(stored.Problem, "lean__problem"));
+                block.Add(LeanVisuals.Text(stored.Problem, "lean__problem"));
                 return block;
             }
 
             var patch = stored.Patch;
             var entries = patch.Entries;
-            var header = new VisualElement();
-            header.AddToClassList("lean__row");
-            header.Add(Label($"{patch.Package}@{patch.Version}", "lean__subtitle"));
+            var header = new VisualElement().Classed("lean__row");
+            header.Add(LeanVisuals.Text($"{patch.Package}@{patch.Version}", "lean__subtitle"));
             if (stored.Usable)
             {
                 header.Add(Action("↗", $"Open {patch.Package}'s folder in the file browser.",
@@ -233,13 +227,13 @@ namespace LightSide.Lean
             }));
             block.Add(header);
 
-            if (stored.Problem != null) block.Add(Label(stored.Problem, "lean__problem"));
-            else if (stored.Concern != null) block.Add(Label(stored.Concern, "lean__problem"));
+            if (stored.Problem != null) block.Add(LeanVisuals.Text(stored.Problem, "lean__problem"));
+            else if (stored.Concern != null) block.Add(LeanVisuals.Text(stored.Concern, "lean__problem"));
 
             foreach (var entry in entries)
             {
                 var relative = entry;
-                var file = Label(relative, "lean__file");
+                var file = LeanVisuals.Text(relative, "lean__file");
                 file.tooltip = relative;
                 file.pickingMode = PickingMode.Position;
 
@@ -255,8 +249,7 @@ namespace LightSide.Lean
                             return;
                         PatchStore.Remove(stored.Path, relative);
                         Dropped(stored, store, changed);
-                    }));
-                row.AddToClassList("lean__row--file");
+                    })).Classed("lean__row--file");
                 block.Add(row);
             }
             return block;
@@ -285,31 +278,22 @@ namespace LightSide.Lean
 
         private static VisualElement Row(params VisualElement[] items)
         {
-            var row = new VisualElement();
-            row.AddToClassList("lean__row");
+            var row = new VisualElement().Classed("lean__row");
             foreach (var item in items) row.Add(item);
             return row;
         }
 
         /// <summary>The house list's removal action: a minus, with the target named in its tooltip.</summary>
         private static Button Remove(string tooltip, Action clicked)
-        {
-            var button = new Button(clicked) { text = "−", tooltip = tooltip };
-            button.AddToClassList("lean__remove");
-            return button;
-        }
+            => new Button(clicked) { text = "−", tooltip = tooltip }.Classed("lean__remove");
 
         private static Button Action(string glyph, string tooltip, Action clicked)
-        {
-            var button = new Button(clicked) { text = glyph, tooltip = tooltip };
-            button.AddToClassList("lean__action");
-            return button;
-        }
+            => new Button(clicked) { text = glyph, tooltip = tooltip }.Classed("lean__action");
 
         /// <summary>Restores every package a patch covers, so nothing has to be hunted for by hand.</summary>
         private static Button BuildRestoreAll(PatchStore store)
         {
-            var button = new Button(() =>
+            return new Button(() =>
             {
                 var packages = store.Read()
                     .Where(stored => stored.Usable)
@@ -328,9 +312,7 @@ namespace LightSide.Lean
                 tooltip = "Deletes the files of every package a patch covers so Unity lays them down " +
                           "again. Use it after editing a package in place: the patch already carries " +
                           "your change, and the copy inside the package is what the editor compiles.",
-            };
-            button.AddToClassList("lean__wide");
-            return button;
+            }.Classed("lean__wide");
         }
 
         private static void Restore(PackageInfo package)
@@ -370,30 +352,16 @@ namespace LightSide.Lean
             EditorUtility.RevealInFinder(file);
         }
 
-        private static Label Label(string text, string className)
-        {
-            var label = new Label(text) { pickingMode = PickingMode.Ignore };
-            label.AddToClassList(className);
-            return label;
-        }
-
         /// <summary>A fold marker drawn the LightSide way: two accent strokes, turned by the stylesheet.</summary>
         /// <remarks>Two strokes rather than one of the triangles a font carries, because those are sized
         /// and placed by the editor font's own metrics — different on every platform, and centered on a
         /// text baseline rather than on the row.</remarks>
         private static VisualElement Chevron()
         {
-            var chevron = Mark("lean__chevron");
-            chevron.Add(Mark("lean__chevron-top"));
-            chevron.Add(Mark("lean__chevron-bottom"));
+            var chevron = LeanVisuals.Mark("lean__chevron");
+            chevron.Add(LeanVisuals.Mark("lean__chevron-top"));
+            chevron.Add(LeanVisuals.Mark("lean__chevron-bottom"));
             return chevron;
-        }
-
-        private static VisualElement Mark(string className)
-        {
-            var mark = new VisualElement { pickingMode = PickingMode.Ignore };
-            mark.AddToClassList(className);
-            return mark;
         }
     }
 }

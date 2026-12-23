@@ -89,6 +89,8 @@ namespace LightSide.Lean
     /// </remarks>
     internal sealed class PatchStore
     {
+        private const string ReplacedDirectory = LeanPaths.Work + "/replaced";
+
         /// <summary>Patches laid over their packages for the length of a build and taken off afterwards.</summary>
         internal static readonly PatchStore Build = new(LeanPaths.BuildPatches);
 
@@ -248,18 +250,26 @@ namespace LightSide.Lean
         }
 
         /// <summary>
-        /// Deletes a patched package's files so Unity restores the untouched ones, and asks it to.
+        /// Takes a patched package's folder away so Unity lays the untouched files down again, and asks it to.
+        /// Returns whether the folder could be deleted; a native library the Editor has loaded keeps it, and
+        /// the Editor runs that copy until it restarts.
         /// </summary>
         /// <remarks>
+        /// <para>
         /// The fix a developer makes lives in the archive from the moment it is captured, so the copy they
         /// edited inside the package folder has done its job and is only in the way — it is what the editor
-        /// compiles, and it is not what a colleague or a build machine will have. Removing the folder is
-        /// how Unity is asked to lay the package down again; it does the same by itself whenever it
-        /// re-resolves.
+        /// compiles, and it is not what a colleague or a build machine will have.
+        /// </para>
+        /// <para>
+        /// The folder is moved out whole before anything is deleted, so a refusal leaves the package intact:
+        /// Windows moves a folder holding a loaded library, and refuses one holding an open file. Starting
+        /// the Editor does not lay down a package that lost files; only a resolve does.
+        /// </para>
         /// </remarks>
         /// <exception cref="InvalidOperationException">The package's source belongs to the project, where
         /// there is nothing to restore it from.</exception>
-        internal static void RestorePackage(PackageInfo package)
+        /// <exception cref="IOException">A program holds a file of the package open; nothing was changed.</exception>
+        internal static bool RestorePackage(PackageInfo package)
         {
             if (package.source is PackageSource.Embedded or PackageSource.Local)
                 throw new InvalidOperationException(
@@ -267,8 +277,18 @@ namespace LightSide.Lean
                     "so Unity has no untouched copy to put back.");
 
             var root = Path.GetFullPath(package.resolvedPath);
-            if (System.IO.Directory.Exists(root)) System.IO.Directory.Delete(root, true);
+            var replaced = Path.Combine(ReplacedDirectory, Guid.NewGuid().ToString("N"));
+            System.IO.Directory.CreateDirectory(ReplacedDirectory);
+            if (System.IO.Directory.Exists(root)) System.IO.Directory.Move(root, replaced);
             Client.Resolve();
+
+            foreach (var folder in System.IO.Directory.GetDirectories(ReplacedDirectory))
+                try
+                {
+                    System.IO.Directory.Delete(folder, true);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            return !System.IO.Directory.Exists(replaced);
         }
 
         /// <summary>Drops a whole patch.</summary>

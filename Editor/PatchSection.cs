@@ -338,10 +338,11 @@ namespace LightSide.Lean
             try
             {
                 PermanentPatches.ExpectRestore(package.name);
-                PatchStore.RestorePackage(package);
-                Debug.Log($"[Lean] Deleted {package.name}'s files; Unity is laying the package down again.");
+                var unloaded = PatchStore.RestorePackage(package);
+                Debug.Log($"[Lean] Took {package.name}'s files away; Unity is laying the package down again." +
+                          (unloaded ? "" : " A library of it is in use: restart the Editor to load the restored one."));
             }
-            catch (Exception e) when (e is InvalidOperationException or IOException)
+            catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException)
             {
                 Debug.LogWarning($"[Lean] Could not restore {package.name}: {e.Message}");
             }

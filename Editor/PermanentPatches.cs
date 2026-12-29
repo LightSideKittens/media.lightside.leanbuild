@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.IO;
 using UnityEditor;
@@ -54,16 +55,20 @@ namespace LightSide.Lean
         {
             if (BuildPipeline.isBuildingPlayer) return;
             PatchApplier.Restore();
-            if (Apply() == 0) return;
-            EditorApplication.delayCall += () => AssetDatabase.Refresh();
+            if (Apply(out var failed) != 0) EditorApplication.delayCall += () => AssetDatabase.Refresh();
+            if (failed != null) Debug.LogException(failed);
         }
 
         /// <summary>
         /// Writes every patch whose package is not already carrying it, and returns how many files it
-        /// wrote. Nothing is backed up: a permanent patch is never taken off.
+        /// wrote. Nothing is backed up: a permanent patch is never taken off. A patch that cannot be written
+        /// is reported in <paramref name="failed"/> and leaves the others to go on.
         /// </summary>
-        internal static int Apply()
+        internal static int Apply(out AggregateException failed)
         {
+            failed = null;
+            List<Exception> failures = null;
+            var laid = new HashSet<string>();
             var written = 0;
             var patches = PatchStore.Permanent.Read();
             if (patches.Count == 0) return 0;
@@ -76,18 +81,30 @@ namespace LightSide.Lean
             Dictionary<string, bool> decisions = null;
             foreach (var stored in patches)
             {
-                if (!stored.Usable || stored.Patch.AlreadyApplied(stored.Target.resolvedPath)) continue;
-                decisions ??= new Dictionary<string, bool>();
-                if (!decisions.TryGetValue(stored.Patch.Package, out var allowed))
-                    decisions.Add(stored.Patch.Package, allowed = Allowed(stored));
-                if (!allowed) continue;
-
-                written += stored.Patch.Apply(stored.Target);
+                if (!stored.Usable) continue;
+                var package = stored.Patch.Package;
+                try
+                {
+                    if (stored.Patch.AlreadyApplied(stored.Target.resolvedPath)) continue;
+                    decisions ??= new Dictionary<string, bool>();
+                    if (!decisions.TryGetValue(package, out var allowed))
+                        decisions.Add(package, allowed = Allowed(stored));
+                    if (!allowed) continue;
+                    written += stored.Patch.Apply(stored.Target);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
+                {
+                    (failures ??= new List<Exception>()).Add(new IOException($"[Lean] Patch '{Name(stored)}' could not be written.", e));
+                    continue;
+                }
+                if (laid.Add(package))
+                    SessionState.SetInt(AttemptKey + package, SessionState.GetInt(AttemptKey + package, 0) + 1);
                 if (stored.Concern != null)
                     Debug.LogWarning($"[Lean] Patch '{Name(stored)}': {stored.Concern}");
-                Debug.Log($"[Lean] Patched {stored.Patch.Package}@{stored.Target.version}: " +
+                Debug.Log($"[Lean] Patched {package}@{stored.Target.version}: " +
                           string.Join(", ", stored.Patch.Entries));
             }
+            if (failures != null) failed = new AggregateException(failures);
             return written;
         }
 
@@ -103,16 +120,16 @@ namespace LightSide.Lean
         /// reload the domain for as long as it is open, and never become usable again. Unity does restore
         /// an altered immutable package by itself, so the pass gives up on one it has had to repeat this
         /// many times unasked, and says which package it was. The count belongs to the editor session, so
-        /// restarting clears it.
+        /// restarting clears it. A build reloads nothing and always gets its patches.
         /// </remarks>
         private static bool Allowed(StoredPatch stored)
         {
+            if (BuildPipeline.isBuildingPlayer) return true;
             var key = AttemptKey + stored.Patch.Package;
-            var attempt = SessionState.GetInt(key, 0) + 1;
-            SessionState.SetInt(key, attempt);
-
-            if (attempt <= Attempts) return true;
-            if (attempt == Attempts + 1)
+            var written = SessionState.GetInt(key, 0);
+            if (written < Attempts) return true;
+            SessionState.SetInt(key, Attempts + 1);
+            if (written == Attempts)
                 Debug.LogError(
                     $"[Lean] Unity has put {stored.Patch.Package}'s own files back {Attempts} times in " +
                     "this editor session without being asked, so its permanent patch is not being written " +

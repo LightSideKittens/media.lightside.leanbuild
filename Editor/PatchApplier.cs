@@ -1,3 +1,4 @@
+using System;
 using System.IO;
 using System.Linq;
 using UnityEditor;
@@ -50,8 +51,21 @@ namespace LightSide.Lean
         /// <inheritdoc/>
         public void OnPreprocessBuild(BuildReport report)
         {
+            try
+            {
+                Prepare();
+            }
+            catch (Exception failure) when (failure is not BuildFailedException)
+            {
+                throw new BuildFailedException(failure);
+            }
+        }
+
+        private static void Prepare()
+        {
             Restore();
-            PermanentPatches.Apply();
+            PermanentPatches.Apply(out var failed);
+            if (failed != null) throw failed;
             EditorApplication.delayCall += Restore;
 
             var applied = 0;

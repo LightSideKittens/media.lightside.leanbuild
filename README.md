@@ -75,12 +75,11 @@ target's Scripting Define Symbols, turning it off removes it, and a project open
 wherever it is missing. Your other defines are left alone, and with the setting off an opened project is not touched,
 so a define you set by hand keeps working.
 
-With it set, Core's UI Toolkit input conversion and debug drawing, MoveIt's `VisualElement` properties, the UniText
-inspection overlay and UniText's Scene view overlay compile out of every assembly. The define sits in Player Settings
+With it set, Core's UI Toolkit input conversion and debug drawing, MoveIt's `VisualElement` properties and the UniText
+inspection overlay compile out of every assembly. The define sits in Player Settings
 because the build compiles runtime assemblies three times (editor, code generation, player) and only a Player
 Settings define reaches all three; it therefore also applies to the Editor's own compile of those assemblies, so the
-features above are unavailable in the Editor while the setting is on (UniText keeps its Respect Scene Visibility
-toggle). Changing the setting recompiles the project once.
+features above are unavailable in the Editor while the setting is on. Changing the setting recompiles the project once.
 
 ### What it costs you
 

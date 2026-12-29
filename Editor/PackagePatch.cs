@@ -38,7 +38,8 @@ namespace LightSide.Lean
         /// nothing a reader can see.</remarks>
         internal const string ManifestEntry = ".leanbuild-patch.json";
 
-        private Manifest manifest;
+        internal Manifest Data { get; private set; }
+        private HashSet<string> shadowed;
 
         private PackagePatch(string path) => Path = path;
 
@@ -46,37 +47,77 @@ namespace LightSide.Lean
         internal string Path { get; }
 
         /// <summary>Package the archive replaces files in.</summary>
-        internal string Package => manifest.package;
+        internal string Package => Data.package;
 
         /// <summary>Version of that package the replacement was written against.</summary>
-        internal string Version => manifest.version;
+        internal string Version => Data.version;
 
         /// <summary>Paths inside the package this archive replaces.</summary>
-        internal IReadOnlyList<string> Entries => manifest.files.Select(file => file.path).ToArray();
+        internal IReadOnlyList<string> Entries => Data.files.Where(file => Includes(file.path)).Select(file => file.path).ToArray();
 
         /// <summary>Reads one archive.</summary>
         /// <exception cref="InvalidDataException">The archive is unreadable, carries no manifest, or
         /// carries no files.</exception>
-        internal static PackagePatch Read(string path)
+        internal static PackagePatch Read(string path, bool snapshot, out string digest)
         {
+            digest = null;
+            using var input = File.OpenRead(path);
+            if (snapshot)
+            {
+                digest = Digest(input);
+                input.Position = 0;
+            }
             var patch = new PackagePatch(path);
-            using var archive = ZipFile.OpenRead(path);
+            using var archive = new ZipArchive(input, ZipArchiveMode.Read);
 
             var entry = archive.GetEntry(ManifestEntry)
                         ?? throw new InvalidDataException(
                             $"'{System.IO.Path.GetFileName(path)}' has no {ManifestEntry}, so the package " +
                             "it was written for is unknown.");
-            using (var reader = new StreamReader(entry.Open()))
-                patch.manifest = JsonUtility.FromJson<Manifest>(reader.ReadToEnd());
-
-            if (patch.manifest == null || string.IsNullOrEmpty(patch.manifest.package) ||
-                patch.manifest.files == null || patch.manifest.files.Length == 0)
+            using var reader = new StreamReader(entry.Open());
+            try
+            {
+                patch.Data = JsonUtility.FromJson<Manifest>(reader.ReadToEnd());
+            }
+            catch (ArgumentException e)
+            {
+                throw new InvalidDataException($"Invalid {ManifestEntry}: {e.Message}", e);
+            }
+            if (patch.Data == null || string.IsNullOrEmpty(patch.Package) || patch.Data.files is not { Length: > 0 })
                 throw new InvalidDataException(
                     $"{ManifestEntry} must name a package and the files it replaces.");
 
-            foreach (var file in patch.manifest.files) Safe(file.path);
+            patch.Check(archive, false);
             return patch;
         }
+
+        private void Check(ZipArchive archive, bool contents)
+        {
+            var names = new HashSet<string>(StringComparer.Ordinal) { ManifestEntry };
+            foreach (var file in Data.files)
+            {
+                if (file == null || string.IsNullOrEmpty(file.sha) || !names.Add(Safe(file.path)) || archive.GetEntry(file.path) is not { } entry)
+                    throw new InvalidDataException($"Invalid, missing or repeated file '{file?.path}' in {ManifestEntry}.");
+                if (!contents || !Includes(file.path)) continue;
+                using var stream = entry.Open();
+                if (Digest(stream) != file.sha) throw new InvalidDataException($"'{file.path}' differs from {ManifestEntry}.");
+            }
+            if (archive.GetEntry(ManifestEntry) == null ||
+                archive.Entries.Count(item => !item.FullName.EndsWith("/", StringComparison.Ordinal)) != names.Count)
+                throw new InvalidDataException($"The archive contains repeated files or files not listed in {ManifestEntry}.");
+        }
+
+        /// <summary>Claims files from the last permanent archive to the first, once per pass.</summary>
+        internal void Claim(HashSet<(string, string)> claimed)
+        {
+            foreach (var file in Data.files)
+                if (!claimed.Add((Package, Safe(file.path))))
+                    (shadowed ??= new HashSet<string>(StringComparer.Ordinal)).Add(Safe(file.path));
+        }
+
+        private bool Includes(string path) => shadowed == null || !shadowed.Contains(Safe(path));
+
+        internal static bool CanPatch(PackageInfo target) => target.source is not (PackageSource.Embedded or PackageSource.Local);
 
         /// <summary>Why this patch cannot be applied to <paramref name="target"/>, or null when it can.</summary>
         /// <remarks>Only two things stop a patch: a package that is not here, and a package whose source
@@ -84,7 +125,7 @@ namespace LightSide.Lean
         internal string Refuse(PackageInfo target)
         {
             if (target == null) return $"'{Package}' is not installed in this project.";
-            if (target.source is PackageSource.Embedded or PackageSource.Local)
+            if (!CanPatch(target))
                 return $"'{Package}' is {target.source} — its source belongs to this project, " +
                        "so edit it in place instead of patching it.";
             return null;
@@ -100,49 +141,30 @@ namespace LightSide.Lean
                 : $"written against {Package}@{Version}, installed is {target.version} — " +
                   "if upstream changed these files since, this patch puts the older ones back.";
 
-        /// <summary>
-        /// Writes the archive's files into <paramref name="root"/> and returns how many it wrote.
-        /// </summary>
-        /// <remarks>
-        /// What an undo needs is gathered only when it is asked for: each file is reported to
-        /// <paramref name="touching"/> — replaced or added, with its relative path — before it is written,
-        /// and each original that is overwritten is copied into <paramref name="backup"/> under the same
-        /// relative path unless a copy is already there, so the first original survives later patches of
-        /// the same file. A patch that is never taken off passes neither, and what it replaces is gone.
-        /// </remarks>
-        internal int Apply(string root, string backup = null, Action<bool, string> touching = null)
+        /// <summary>Writes the selected files, passing the original path or null for an addition to the build's undo before each write.</summary>
+        internal int Apply(PackageInfo target, Action<PackageInfo, string, string> touching = null)
         {
             var written = 0;
             using var archive = ZipFile.OpenRead(Path);
+            Check(archive, true);
             foreach (var entry in archive.Entries)
             {
-                if (entry.FullName == ManifestEntry || entry.FullName.EndsWith("/", StringComparison.Ordinal))
+                if (entry.FullName == ManifestEntry || entry.FullName.EndsWith("/", StringComparison.Ordinal) || !Includes(entry.FullName))
                     continue;
                 var relative = Safe(entry.FullName);
-                var destination = System.IO.Path.Combine(root, relative);
+                var destination = System.IO.Path.Combine(target.resolvedPath, relative);
                 Directory.CreateDirectory(System.IO.Path.GetDirectoryName(destination)!);
-
-                var replaces = File.Exists(destination);
-                touching?.Invoke(replaces, relative);
-                if (replaces && backup != null)
-                {
-                    var saved = System.IO.Path.Combine(backup, relative);
-                    if (!File.Exists(saved))
-                    {
-                        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(saved)!);
-                        File.Copy(destination, saved);
-                    }
-                }
-
+                touching?.Invoke(target, relative, File.Exists(destination) ? destination : null);
                 entry.ExtractToFile(destination, true);
                 written++;
             }
             return written;
         }
 
-        /// <summary>Whether <paramref name="root"/> already carries exactly this patch's files.</summary>
-        internal bool AlreadyApplied(string root) => manifest.files.All(file =>
+        /// <summary>Whether <paramref name="root"/> already carries this patch's selected files.</summary>
+        internal bool AlreadyApplied(string root) => Data.files.All(file =>
         {
+            if (!Includes(file.path)) return true;
             var live = System.IO.Path.Combine(root, Safe(file.path));
             return File.Exists(live) && Digest(live) == file.sha;
         });
@@ -151,17 +173,22 @@ namespace LightSide.Lean
         internal static string Digest(string path)
         {
             using var stream = File.OpenRead(path);
+            return Digest(stream);
+        }
+
+        internal static string Digest(Stream stream)
+        {
             using var sha = SHA256.Create();
             return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", string.Empty);
         }
 
         /// <summary>Refuses an entry path that would escape the package root.</summary>
         /// <exception cref="InvalidDataException">The path is absolute, rooted, or walks upwards.</exception>
-        private static string Safe(string entry)
+        internal static string Safe(string entry)
         {
-            var relative = (entry ?? string.Empty).Replace('\\', '/').TrimStart('/');
+            var relative = (entry ?? string.Empty).Replace('\\', '/');
             if (relative.Length == 0 || System.IO.Path.IsPathRooted(relative) ||
-                relative.Split('/').Any(part => part == ".."))
+                relative.Split('/').Any(part => part is "" or "." or ".."))
                 throw new InvalidDataException($"'{entry}' does not stay inside the package.");
             return relative.Replace('/', System.IO.Path.DirectorySeparatorChar);
         }

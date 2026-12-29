@@ -115,7 +115,7 @@ namespace LightSide.Lean
             void Refresh()
             {
                 list.Clear();
-                var stored = store.Read();
+                var stored = store.Read(snapshot: true);
                 badge.text = stored.Count.ToString();
                 badge.style.display = stored.Count > 0 ? DisplayStyle.Flex : DisplayStyle.None;
 
@@ -163,7 +163,7 @@ namespace LightSide.Lean
                         Debug.Log($"[Lean] Wrote {path} for {group.Key}@{group.First().Package.version}: " +
                                   string.Join(", ", group.Select(source => source.Relative)));
                     }
-                    catch (Exception e) when (e is ArgumentException or IOException)
+                    catch (Exception e) when (e is ArgumentException or IOException or InvalidDataException or UnauthorizedAccessException)
                     {
                         Debug.LogWarning($"[Lean] Could not write a patch for {group.Key}: {e.Message}");
                     }
@@ -196,8 +196,7 @@ namespace LightSide.Lean
                         if (!Confirm($"Delete {name}?\n\nIt cannot be read, so what it holds cannot be " +
                                      "shown here — it may still carry edits of yours."))
                             return;
-                        PatchStore.Remove(stored.Path);
-                        changed();
+                        Drop();
                     })));
                 block.Add(LeanVisuals.Text(stored.Problem, "lean__problem"));
                 return block;
@@ -222,8 +221,7 @@ namespace LightSide.Lean
                              $"{(entries.Count == 1 ? "file" : "files")}, unless the archive is under " +
                              "version control." + Aftermath(copy)))
                     return;
-                PatchStore.Remove(stored.Path);
-                Dropped(stored, store, changed);
+                Drop();
             }));
             block.Add(header);
 
@@ -247,24 +245,25 @@ namespace LightSide.Lean
                                          ? $", and with it the whole patch for {patch.Package}."
                                          : ".") + Aftermath(copy)))
                             return;
-                        PatchStore.Remove(stored.Path, relative);
-                        Dropped(stored, store, changed);
+                        Drop(relative);
                     })).Classed("lean__row--file");
                 block.Add(row);
             }
             return block;
-        }
 
-        /// <summary>
-        /// Puts the package back after a patch that was on it is dropped, so what is on disk is what the
-        /// project now asks for rather than the last thing written to it.
-        /// </summary>
-        /// <remarks>Only a permanent patch is on the package outside a build; a build patch was taken off
-        /// when its build ended, so there is nothing of it left to undo.</remarks>
-        private static void Dropped(StoredPatch stored, PatchStore store, Action changed)
-        {
-            if (store == PatchStore.Permanent && stored.Target != null) Restore(stored.Target);
-            changed();
+            void Drop(string relative = null)
+            {
+                try
+                {
+                    PatchStore.Remove(stored, relative);
+                    if (store == PatchStore.Permanent && stored.Usable) Restore(stored.Target);
+                }
+                catch (Exception e) when (e is InvalidDataException or IOException or UnauthorizedAccessException)
+                {
+                    Debug.LogWarning($"[Lean] Could not update '{name}': {e.Message}");
+                }
+                changed();
+            }
         }
 
         private static string Aftermath(Copy copy) => copy.Removes == null ? string.Empty : "\n\n" + copy.Removes;

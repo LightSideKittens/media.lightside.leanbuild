@@ -37,12 +37,12 @@ namespace LightSide.Lean
         /// inside the package and its path on disk to <paramref name="rewriting"/> before writing it, and returns
         /// how many it rewrote.
         /// </summary>
-        internal static int Remove(Action<string, string, string> rewriting)
+        internal static int Remove(Action<PackageInfo, string, string> rewriting)
         {
             var rewritten = 0;
             foreach (var package in PackageInfo.GetAllRegisteredPackages())
             {
-                if (package.source is PackageSource.Embedded or PackageSource.Local) continue;
+                if (!PackagePatch.CanPatch(package)) continue;
 
                 foreach (var path in Directory.GetFiles(package.resolvedPath, "*.asmdef", SearchOption.AllDirectories))
                 {
@@ -51,7 +51,7 @@ namespace LightSide.Lean
 
                     var relative = path.Substring(package.resolvedPath.Length)
                         .TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-                    rewriting(package.name, relative, path);
+                    rewriting(package, relative, path);
                     File.WriteAllText(path, Entries.Replace(text, string.Empty));
                     Debug.Log($"[Lean] Compiled UI Toolkit out of {package.name}'s {Path.GetFileName(path)} for this build.");
                     rewritten++;

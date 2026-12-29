@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.IO;
 using UnityEditor;
 using UnityEditor.PackageManager;
@@ -51,6 +52,8 @@ namespace LightSide.Lean
         /// </remarks>
         internal static void InEditor()
         {
+            if (BuildPipeline.isBuildingPlayer) return;
+            PatchApplier.Restore();
             if (Apply() == 0) return;
             EditorApplication.delayCall += () => AssetDatabase.Refresh();
         }
@@ -62,12 +65,24 @@ namespace LightSide.Lean
         internal static int Apply()
         {
             var written = 0;
-            foreach (var stored in PatchStore.Permanent.Read())
+            var patches = PatchStore.Permanent.Read();
+            if (patches.Count == 0) return 0;
+            if (patches.Count > 1)
+            {
+                var claimed = new HashSet<(string, string)>();
+                for (var i = patches.Count - 1; i >= 0; i--)
+                    if (patches[i].Usable) patches[i].Patch.Claim(claimed);
+            }
+            Dictionary<string, bool> decisions = null;
+            foreach (var stored in patches)
             {
                 if (!stored.Usable || stored.Patch.AlreadyApplied(stored.Target.resolvedPath)) continue;
-                if (!Allowed(stored)) continue;
+                decisions ??= new Dictionary<string, bool>();
+                if (!decisions.TryGetValue(stored.Patch.Package, out var allowed))
+                    decisions.Add(stored.Patch.Package, allowed = Allowed(stored));
+                if (!allowed) continue;
 
-                written += stored.Patch.Apply(stored.Target.resolvedPath);
+                written += stored.Patch.Apply(stored.Target);
                 if (stored.Concern != null)
                     Debug.LogWarning($"[Lean] Patch '{Name(stored)}': {stored.Concern}");
                 Debug.Log($"[Lean] Patched {stored.Patch.Package}@{stored.Target.version}: " +

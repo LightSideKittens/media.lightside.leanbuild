@@ -26,10 +26,8 @@ namespace LightSide.Lean
             get => Current.stripUIToolkit;
             set
             {
-                if (Current.stripUIToolkit == value) return;
-                Current.stripUIToolkit = value;
-                Current.Save(true);
-                PackagesDefine.Apply(value);
+                var settings = Current;
+                if (settings.Set(ref settings.stripUIToolkit, value)) PackagesDefine.Apply(value);
             }
         }
 
@@ -37,24 +35,22 @@ namespace LightSide.Lean
         internal static bool TrimLightSide
         {
             get => Current.trimLightSide;
-            set
-            {
-                if (Current.trimLightSide == value) return;
-                Current.trimLightSide = value;
-                Current.Save(true);
-            }
+            set { var settings = Current; settings.Set(ref settings.trimLightSide, value); }
         }
 
         /// <summary>Whether Mono release players for Android, Windows and Linux ship without the .pdb files of their managed assemblies.</summary>
         internal static bool StripManagedSymbols
         {
             get => Current.stripManagedSymbols;
-            set
-            {
-                if (Current.stripManagedSymbols == value) return;
-                Current.stripManagedSymbols = value;
-                Current.Save(true);
-            }
+            set { var settings = Current; settings.Set(ref settings.stripManagedSymbols, value); }
+        }
+
+        private bool Set(ref bool field, bool value)
+        {
+            if (field == value) return false;
+            field = value;
+            Save(true);
+            return true;
         }
 
         /// <summary>The settings, with anything left under the package's former names taken over first.</summary>

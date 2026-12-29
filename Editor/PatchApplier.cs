@@ -51,7 +51,6 @@ namespace LightSide.Lean
         public void OnPreprocessBuild(BuildReport report)
         {
             Restore();
-            if (Directory.Exists(BackupDirectory)) Directory.Delete(BackupDirectory, true);
             PermanentPatches.Apply();
             EditorApplication.delayCall += Restore;
 
@@ -67,9 +66,7 @@ namespace LightSide.Lean
                 if (stored.Concern != null)
                     Debug.LogWarning($"[Lean] Patch '{name}': {stored.Concern}");
 
-                var package = stored.Patch.Package;
-                stored.Patch.Apply(stored.Target.resolvedPath, Path.Combine(BackupDirectory, package),
-                    (replaced, relative) => Record($"{(replaced ? 'R' : 'A')}\t{package}\t{relative}"));
+                stored.Patch.Apply(stored.Target, Preserve);
 
                 applied++;
                 Debug.Log($"[Lean] Patched {stored.Patch.Package}@{stored.Target.version} for this build: " +
@@ -84,13 +81,19 @@ namespace LightSide.Lean
         /// <inheritdoc/>
         public void OnPostprocessBuild(BuildReport report) => Restore();
 
-        private static void Preserve(string package, string relative, string live)
+        private static void Preserve(PackageInfo package, string relative, string live)
         {
-            Record($"R\t{package}\t{relative}");
-            var saved = Path.Combine(BackupDirectory, package, relative);
-            if (File.Exists(saved)) return;
-            Directory.CreateDirectory(Path.GetDirectoryName(saved)!);
-            File.Copy(live, saved);
+            var line = $"{(live == null ? 'A' : 'R')}\t{package.name}\t{relative}\t{package.version}\t{package.resolvedPath}";
+            if (line.Contains('\n') || line.Contains('\r') || line.Count(c => c == '\t') != 4)
+                throw new InvalidDataException("[Lean] Cannot record a path containing a tab or line break.");
+            var saved = Path.Combine(BackupDirectory, package.name, relative);
+            if (live != null && !File.Exists(saved))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(saved)!);
+                File.Copy(live, saved);
+            }
+            Directory.CreateDirectory(LeanPaths.Work);
+            File.AppendAllText(PendingFile, line + "\n");
         }
 
         /// <summary>Puts every file a build patch replaced back the way the package had it.</summary>
@@ -98,38 +101,45 @@ namespace LightSide.Lean
         internal static void Restore()
         {
             LeanPaths.Adopt();
-            if (!File.Exists(PendingFile)) return;
-
-            var packages = PackageInfo.GetAllRegisteredPackages().ToDictionary(package => package.name);
-            var restored = 0;
-            foreach (var line in File.ReadAllLines(PendingFile).Reverse())
+            if (!File.Exists(PendingFile))
             {
-                var parts = line.Split('\t');
-                if (parts.Length != 3 || !packages.TryGetValue(parts[1], out var package)) continue;
-
-                var live = Path.Combine(package.resolvedPath, parts[2]);
-                if (parts[0] == "A")
-                {
-                    if (File.Exists(live)) File.Delete(live);
-                }
-                else
-                {
-                    var saved = Path.Combine(BackupDirectory, parts[1], parts[2]);
-                    if (!File.Exists(saved)) continue;
-                    File.Copy(saved, live, true);
-                }
-                restored++;
+                if (Directory.Exists(BackupDirectory)) throw Pending("There are backups without a journal.");
+                return;
             }
 
-            if (Directory.Exists(BackupDirectory)) Directory.Delete(BackupDirectory, true);
-            File.Delete(PendingFile);
-            if (restored > 0) Debug.Log($"[Lean] Put back {restored} patched file(s).");
-        }
+            var packages = PackageInfo.GetAllRegisteredPackages().ToDictionary(package => package.name);
+            var lines = File.ReadAllText(PendingFile).Split('\n');
+            if (lines.Length < 2 || lines[^1].Length != 0) throw Pending("The journal is empty or incomplete.");
+            var files = lines.Take(lines.Length - 1).Select(Resolve).ToArray();
+            for (var i = files.Length - 1; i >= 0; i--)
+            {
+                var (live, saved) = files[i];
+                if (saved == null) File.Delete(live);
+                else File.Copy(saved, live, true);
+            }
 
-        private static void Record(string line)
-        {
-            Directory.CreateDirectory(LeanPaths.Work);
-            File.AppendAllText(PendingFile, line + "\n");
+            File.Delete(PendingFile);
+            if (Directory.Exists(BackupDirectory)) Directory.Delete(BackupDirectory, true);
+            Debug.Log($"[Lean] Put back {files.Length} patched file(s).");
+
+            (string live, string saved) Resolve(string line)
+            {
+                var parts = line.Split('\t');
+                if (parts.Length != 5 || parts[0] is not ("A" or "R"))
+                    throw Pending("An old or incomplete record cannot identify the original package folder.");
+                if (!packages.TryGetValue(parts[1], out var package) || !PackagePatch.CanPatch(package) ||
+                    package.version != parts[3] || package.resolvedPath != parts[4] || !Directory.Exists(package.resolvedPath))
+                    throw Pending($"The original package '{parts[1]}@{parts[3]}' is unavailable at '{parts[4]}'.");
+                var relative = PackagePatch.Safe(parts[2]);
+                var saved = parts[0] == "R" ? Path.Combine(BackupDirectory, package.name, relative) : null;
+                if (saved != null && !File.Exists(saved)) throw Pending($"Missing backup '{saved}'.");
+                return (Path.Combine(package.resolvedPath, relative), saved);
+            }
+
+            static InvalidDataException Pending(string reason) => new(
+                $"[Lean] {reason} Check '{PendingFile}' and '{BackupDirectory}' before building. " +
+                "Retry Undo this build's patches with the original packages, or restore R files and remove A files " +
+                "manually in reverse order, then move the journal and backups out of the way.");
         }
     }
 
@@ -137,7 +147,7 @@ namespace LightSide.Lean
     /// <remarks>
     /// <para>
     /// Undoes a build that died before it could undo itself, then puts the permanent patches back on. A
-    /// project with neither costs one <c>File.Exists</c> and one <c>Directory.Exists</c>.
+    /// project with neither only probes the journal, backup and permanent patch paths.
     /// </para>
     /// <para>
     /// This is an asset postprocessor rather than an <see cref="InitializeOnLoadMethodAttribute"/> because
@@ -152,9 +162,7 @@ namespace LightSide.Lean
         private static void OnPostprocessAllAssets(string[] imported, string[] deleted, string[] moved,
             string[] movedFrom, bool didDomainReload)
         {
-            if (!didDomainReload) return;
-            PatchApplier.Restore();
-            PermanentPatches.InEditor();
+            if (didDomainReload) PermanentPatches.InEditor();
         }
     }
 }

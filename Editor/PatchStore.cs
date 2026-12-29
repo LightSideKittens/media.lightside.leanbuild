@@ -43,13 +43,14 @@ namespace LightSide.Lean
     internal readonly struct StoredPatch
     {
         internal StoredPatch(string path, PackagePatch patch, PackageInfo target, string problem,
-            string concern)
+            string concern, string snapshot)
         {
             Path = path;
             Patch = patch;
             Target = target;
             Problem = problem;
             Concern = concern;
+            Snapshot = snapshot;
         }
 
         /// <summary>Where the archive lives.</summary>
@@ -66,6 +67,7 @@ namespace LightSide.Lean
 
         /// <summary>What the reader should know before it is applied, or null when there is nothing.</summary>
         internal string Concern { get; }
+        internal string Snapshot { get; }
 
         /// <summary>Whether the patch can be applied to its package as things stand.</summary>
         internal bool Usable => Problem == null;
@@ -119,7 +121,7 @@ namespace LightSide.Lean
         /// cannot be read, names a package this project does not have, or is refused comes back with the
         /// reason in <see cref="StoredPatch.Problem"/> rather than being left out.
         /// </summary>
-        internal IReadOnlyList<StoredPatch> Read()
+        internal IReadOnlyList<StoredPatch> Read(bool snapshot = false)
         {
             var paths = Paths();
             if (paths.Count == 0) return Array.Empty<StoredPatch>();
@@ -130,20 +132,21 @@ namespace LightSide.Lean
             foreach (var path in paths)
             {
                 PackagePatch patch;
+                string digest = null;
                 try
                 {
-                    patch = PackagePatch.Read(path);
+                    patch = PackagePatch.Read(path, snapshot, out digest);
                 }
-                catch (Exception e) when (e is InvalidDataException or IOException)
+                catch (Exception e) when (e is InvalidDataException or IOException or UnauthorizedAccessException)
                 {
-                    stored.Add(new StoredPatch(path, null, null, e.Message, null));
+                    stored.Add(new StoredPatch(path, null, null, e.Message, null, digest));
                     continue;
                 }
 
                 packages.TryGetValue(patch.Package, out var target);
                 var problem = patch.Refuse(target);
                 stored.Add(new StoredPatch(path, patch, target, problem,
-                    problem == null ? patch.Concern(target) : null));
+                    problem == null ? patch.Concern(target) : null, digest));
             }
             return stored;
         }
@@ -206,47 +209,48 @@ namespace LightSide.Lean
             System.IO.Directory.CreateDirectory(Directory);
             var path = PathFor(package.name, package.version);
 
-            var files = Manifest(path)?.files?.ToList() ?? new List<PackagePatch.PatchedFile>();
-            using (var archive = ZipFile.Open(path, ZipArchiveMode.Update))
+            var existing = File.Exists(path) ? PackagePatch.Read(path, false, out _) : null;
+            if (existing != null && (existing.Package != package.name || existing.Version != package.version))
+                throw new InvalidDataException($"'{path}' belongs to {existing.Package}@{existing.Version}.");
+            var files = existing?.Data.files.ToList() ?? new List<PackagePatch.PatchedFile>();
+            Update(path, existing != null, archive =>
             {
                 foreach (var source in sources)
                 {
                     archive.GetEntry(source.Relative)?.Delete();
-                    archive.CreateEntryFromFile(source.File, source.Relative);
+                    var entry = archive.CreateEntryFromFile(source.File, source.Relative);
+                    using var captured = entry.Open();
                     files.RemoveAll(file => file.path == source.Relative);
                     files.Add(new PackagePatch.PatchedFile
                     {
                         path = source.Relative,
-                        sha = PackagePatch.Digest(source.File),
+                        sha = PackagePatch.Digest(captured),
                     });
                 }
-                Write(archive, new PackagePatch.Manifest
-                {
-                    package = package.name,
-                    version = package.version,
-                    files = files.OrderBy(file => file.path, StringComparer.Ordinal).ToArray(),
-                });
-            }
+                Write(archive, package.name, package.version, files.OrderBy(file => file.path, StringComparer.Ordinal).ToArray());
+            });
             return path;
         }
 
-        /// <summary>Drops one file from a patch, and the patch itself once it holds no files.</summary>
-        internal static void Remove(string path, string relative)
+        /// <summary>Drops one file or the whole archive only while it still holds what the settings page showed.</summary>
+        internal static void Remove(StoredPatch stored, string relative)
         {
-            var manifest = Manifest(path);
-            if (manifest == null) return;
-
-            var files = manifest.files.Where(file => file.path != relative).ToArray();
-            if (files.Length == 0)
+            var path = stored.Path;
+            if (stored.Snapshot == null || PackagePatch.Digest(path) != stored.Snapshot)
+                throw new InvalidDataException($"Cannot confirm '{path}' is unchanged. Check the refreshed file list.");
+            if (relative == null || stored.Patch.Data.files.Length == 1)
             {
-                Remove(path);
+                File.Delete(path);
                 return;
             }
 
-            using var archive = ZipFile.Open(path, ZipArchiveMode.Update);
-            archive.GetEntry(relative)?.Delete();
-            manifest.files = files;
-            Write(archive, manifest);
+            Update(path, true, archive =>
+            {
+                var entry = archive.GetEntry(relative) ?? throw new InvalidDataException($"Missing '{relative}' in '{path}'.");
+                entry.Delete();
+                Write(archive, stored.Patch.Package, stored.Patch.Version,
+                    stored.Patch.Data.files.Where(file => file.path != relative).ToArray());
+            });
         }
 
         /// <summary>
@@ -271,7 +275,7 @@ namespace LightSide.Lean
         /// <exception cref="IOException">A program holds a file of the package open; nothing was changed.</exception>
         internal static bool RestorePackage(PackageInfo package)
         {
-            if (package.source is PackageSource.Embedded or PackageSource.Local)
+            if (!PackagePatch.CanPatch(package))
                 throw new InvalidOperationException(
                     $"'{package.name}' is {package.source} — its files are this project's own, " +
                     "so Unity has no untouched copy to put back.");
@@ -291,27 +295,29 @@ namespace LightSide.Lean
             return !System.IO.Directory.Exists(replaced);
         }
 
-        /// <summary>Drops a whole patch.</summary>
-        internal static void Remove(string path)
-        {
-            if (System.IO.File.Exists(path)) System.IO.File.Delete(path);
-        }
-
         private string PathFor(string package, string version) =>
             Path.Combine(Directory, $"{package}@{version}.zip");
 
-        private static PackagePatch.Manifest Manifest(string path)
+        private static void Update(string path, bool exists, Action<ZipArchive> edit)
         {
-            if (!System.IO.File.Exists(path)) return null;
-            using var archive = ZipFile.OpenRead(path);
-            var entry = archive.GetEntry(PackagePatch.ManifestEntry);
-            if (entry == null) return null;
-            using var reader = new StreamReader(entry.Open());
-            return JsonUtility.FromJson<PackagePatch.Manifest>(reader.ReadToEnd());
+            var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                if (exists) File.Copy(path, temporary);
+                using (var archive = ZipFile.Open(temporary, ZipArchiveMode.Update)) edit(archive);
+                PackagePatch.Read(temporary, false, out _);
+                if (exists) File.Replace(temporary, path, null);
+                else File.Move(temporary, path);
+            }
+            finally
+            {
+                File.Delete(temporary);
+            }
         }
 
-        private static void Write(ZipArchive archive, PackagePatch.Manifest manifest)
+        private static void Write(ZipArchive archive, string package, string version, PackagePatch.PatchedFile[] files)
         {
+            var manifest = new PackagePatch.Manifest { package = package, version = version, files = files };
             archive.GetEntry(PackagePatch.ManifestEntry)?.Delete();
             var entry = archive.CreateEntry(PackagePatch.ManifestEntry);
             using var writer = new StreamWriter(entry.Open(), new UTF8Encoding(false));
